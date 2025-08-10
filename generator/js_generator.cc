@@ -430,9 +430,9 @@ std::string GetEnumFileName(const GeneratorOptions& options,
 // Returns the message/response ID, if set.
 std::string GetMessageId(const Descriptor* desc) { return std::string(); }
 
-bool IgnoreExtensionField(const FieldDescriptor* field) {
-  // Exclude descriptor extensions from output "to avoid clutter" (from original
-  // codegen).
+// Predicate checking if the provided field is an extension field for a protobuf
+// descriptor message such as `google.protobuf.MessageOptions`.
+bool IsDescriptorExtensionField(const FieldDescriptor* field) {
   if (!field->is_extension()) return false;
   const FileDescriptor* file = field->containing_type()->file();
   return file->name() == "net/proto2/proto/descriptor.proto" ||
@@ -442,8 +442,26 @@ bool IgnoreExtensionField(const FieldDescriptor* field) {
 // Used inside Google only -- do not remove.
 bool IsResponse(const Descriptor* desc) { return false; }
 
-bool IgnoreField(const FieldDescriptor* field) {
-  return IgnoreExtensionField(field);
+// Predicate checking if the field should be ignored.
+//
+// If ignored (`true` result), the generator should treat the field as if
+// missing from the input when deserializing, and not emit the field when
+// serializing.
+//
+// See the documentation for `GeneratorOptions::ignore_field_mode` for details
+// about the different supported modes.
+bool IgnoreField(const GeneratorOptions& options,
+                 const FieldDescriptor* field) {
+  switch (options.ignore_field_mode) {
+    case GeneratorOptions::kIgnoreFieldModeNone:
+      // Do not ignore any field: all fields should be parsed and emitted.
+      return false;
+    case GeneratorOptions::kIgnoreFieldModeDescriptorExtension:
+    default:
+      // Exclude descriptor extensions from output "to avoid clutter" (from
+      // original codegen).
+      return IsDescriptorExtensionField(field);
+  }
 }
 
 // Do we ignore this message type?
@@ -455,10 +473,11 @@ bool IsSyntheticOneof(const OneofDescriptor* oneof) {
 }
 
 // Does JSPB ignore this entire oneof? True only if all fields are ignored.
-bool IgnoreOneof(const OneofDescriptor* oneof) {
+bool IgnoreOneof(const GeneratorOptions& options,
+                 const OneofDescriptor* oneof) {
   if (IsSyntheticOneof(oneof)) { return true; }
   for (int i = 0; i < oneof->field_count(); i++) {
-    if (!IgnoreField(oneof->field(i))) {
+    if (!IgnoreField(options, oneof->field(i))) {
       return false;
     }
   }
@@ -561,7 +580,8 @@ std::string JSFieldIndex(const FieldDescriptor* field) {
   return absl::StrCat(field->number());
 }
 
-std::string JSOneofIndex(const OneofDescriptor* oneof) {
+std::string JSOneofIndex(const GeneratorOptions& options,
+                         const OneofDescriptor* oneof) {
   int index = -1;
   for (int i = 0; i < oneof->containing_type()->oneof_decl_count(); i++) {
     const OneofDescriptor* o = oneof->containing_type()->oneof_decl(i);
@@ -569,7 +589,7 @@ std::string JSOneofIndex(const OneofDescriptor* oneof) {
     // If at least one field in this oneof is not JSPB-ignored, count the oneof.
     for (int j = 0; j < o->field_count(); j++) {
       const FieldDescriptor* f = o->field(j);
-      if (!IgnoreField(f)) {
+      if (!IgnoreField(options, f)) {
         index++;
         break;  // inner loop
       }
@@ -1196,18 +1216,19 @@ std::string RepeatedFieldNumberList(const GeneratorOptions& options,
   return "[" + absl::StrJoin(numbers, ",") + "]";
 }
 
-std::string OneofGroupList(const Descriptor* desc) {
+std::string OneofGroupList(const GeneratorOptions& options,
+                           const Descriptor* desc) {
   // List of arrays (one per oneof), each of which is a list of field indices
   std::vector<std::string> oneof_entries;
   for (int i = 0; i < desc->oneof_decl_count(); i++) {
     const OneofDescriptor* oneof = desc->oneof_decl(i);
-    if (IgnoreOneof(oneof)) {
+    if (IgnoreOneof(options, oneof)) {
       continue;
     }
 
     std::vector<std::string> oneof_fields;
     for (int j = 0; j < oneof->field_count(); j++) {
-      if (IgnoreField(oneof->field(j))) {
+      if (IgnoreField(options, oneof->field(j))) {
         continue;
       }
       oneof_fields.push_back(JSFieldIndex(oneof->field(j)));
@@ -1220,7 +1241,7 @@ std::string OneofGroupList(const Descriptor* desc) {
 std::string JSOneofArray(const GeneratorOptions& options,
                          const FieldDescriptor* field) {
   return OneofFieldsArrayName(options, field->containing_type()) + "[" +
-         JSOneofIndex(field->containing_oneof()) + "]";
+         JSOneofIndex(options, field->containing_oneof()) + "]";
 }
 
 std::string RelativeTypeName(const FieldDescriptor* field) {
@@ -1321,32 +1342,35 @@ std::string FieldComments(const FieldDescriptor* field, BytesMode bytes_mode) {
   return comments;
 }
 
-bool ShouldGenerateExtension(const FieldDescriptor* field) {
-  return field->is_extension() && !IgnoreField(field);
+bool ShouldGenerateExtension(const GeneratorOptions& options,
+                             const FieldDescriptor* field) {
+  return field->is_extension() && !IgnoreField(options, field);
 }
 
-bool HasExtensions(const Descriptor* desc) {
+bool HasExtensions(const GeneratorOptions& options,
+                   const Descriptor* desc) {
   for (int i = 0; i < desc->extension_count(); i++) {
-    if (ShouldGenerateExtension(desc->extension(i))) {
+    if (ShouldGenerateExtension(options, desc->extension(i))) {
       return true;
     }
   }
   for (int i = 0; i < desc->nested_type_count(); i++) {
-    if (HasExtensions(desc->nested_type(i))) {
+    if (HasExtensions(options, desc->nested_type(i))) {
       return true;
     }
   }
   return false;
 }
 
-bool HasExtensions(const FileDescriptor* file) {
+bool HasExtensions(const GeneratorOptions& options,
+                   const FileDescriptor* file) {
   for (int i = 0; i < file->extension_count(); i++) {
-    if (ShouldGenerateExtension(file->extension(i))) {
+    if (ShouldGenerateExtension(options, file->extension(i))) {
       return true;
     }
   }
   for (int i = 0; i < file->message_type_count(); i++) {
-    if (HasExtensions(file->message_type(i))) {
+    if (HasExtensions(options, file->message_type(i))) {
       return true;
     }
   }
@@ -1382,13 +1406,14 @@ bool IsExtendable(const Descriptor* desc) {
 
 // Returns the max index in the underlying data storage array beyond which the
 // extension object is used.
-std::string GetPivot(const Descriptor* desc) {
+std::string GetPivot(const GeneratorOptions& options,
+                     const Descriptor* desc) {
   static const int kDefaultPivot = 500;
 
   // Find the max field number
   int max_field_number = 0;
   for (int i = 0; i < desc->field_count(); i++) {
-    if (!IgnoreField(desc->field(i)) &&
+    if (!IgnoreField(options, desc->field(i)) &&
         desc->field(i)->number() > max_field_number) {
       max_field_number = desc->field(i)->number();
     }
@@ -1516,13 +1541,15 @@ void GenerateJspbFileOrder(const std::vector<const FileDescriptor*>& input,
 // only those to generate code.
 
 struct DepsGenerator {
+  const GeneratorOptions& options;
+
   std::vector<const Descriptor*> operator()(const Descriptor* desc) const {
     std::vector<const Descriptor*> deps;
     auto maybe_add = [&](const Descriptor* d) {
       if (d) deps.push_back(d);
     };
     for (int i = 0; i < desc->field_count(); i++) {
-      if (!IgnoreField(desc->field(i))) {
+      if (!IgnoreField(this->options, desc->field(i))) {
         maybe_add(desc->field(i)->message_type());
       }
     }
@@ -1574,7 +1601,7 @@ bool GenerateJspbAllowedMap(const GeneratorOptions& options,
     bool has_extension = false;
 
     for (int j = 0; j < file->extension_count(); j++) {
-      if (ShouldGenerateExtension(file->extension(j))) {
+      if (ShouldGenerateExtension(options, file->extension(j))) {
         has_extension = true;
       }
     }
@@ -1676,7 +1703,7 @@ void FindProvidesForOneOfEnums(const GeneratorOptions& options,
                                std::set<std::string>* provided) {
   if (HasOneofFields(desc)) {
     for (int i = 0; i < desc->oneof_decl_count(); i++) {
-      if (IgnoreOneof(desc->oneof_decl(i))) {
+      if (IgnoreOneof(options, desc->oneof_decl(i))) {
         continue;
       }
       FindProvidesForOneOfEnum(options, desc->oneof_decl(i), provided);
@@ -1718,7 +1745,7 @@ void Generator::FindProvidesForFields(
     const std::vector<const FieldDescriptor*>& fields,
     std::set<std::string>* provided) const {
   for (auto field : fields) {
-    if (IgnoreField(field)) {
+    if (IgnoreField(options, field)) {
       continue;
     }
 
@@ -1772,7 +1799,7 @@ void Generator::GenerateRequiresForSCC(const GeneratorOptions& options,
     if (desc->containing_type() == nullptr) {
       FindRequiresForMessage(options, desc, &required, &forwards,
                              &have_message);
-      has_extension = (has_extension || HasExtensions(desc));
+      has_extension = (has_extension || HasExtensions(options, desc));
       has_map = (has_map || HasMap(options, desc));
     }
   }
@@ -1804,7 +1831,7 @@ void Generator::GenerateRequiresForLibrary(
       }
     }
 
-    if (!have_extensions && HasExtensions(file)) {
+    if (!have_extensions && HasExtensions(options, file)) {
       have_extensions = true;
     }
 
@@ -1814,7 +1841,7 @@ void Generator::GenerateRequiresForLibrary(
 
     for (int j = 0; j < file->extension_count(); j++) {
       const FieldDescriptor* extension = file->extension(j);
-      if (IgnoreField(extension)) {
+      if (IgnoreField(options, extension)) {
         continue;
       }
       if (extension->containing_type()->full_name() !=
@@ -1839,7 +1866,7 @@ void Generator::GenerateRequiresForExtensions(
   std::set<std::string> required;
   std::set<std::string> forwards;
   for (auto field : fields) {
-    if (IgnoreField(field)) {
+    if (IgnoreField(options, field)) {
       continue;
     }
     FindRequiresForExtension(options, field, &required, &forwards);
@@ -1901,7 +1928,7 @@ void Generator::FindRequiresForMessage(const GeneratorOptions& options,
     *have_message = true;
     for (int i = 0; i < desc->field_count(); i++) {
       const FieldDescriptor* field = desc->field(i);
-      if (IgnoreField(field)) {
+      if (IgnoreField(options, field)) {
         continue;
       }
       FindRequiresForField(options, field, required, forwards);
@@ -1910,7 +1937,7 @@ void Generator::FindRequiresForMessage(const GeneratorOptions& options,
 
   for (int i = 0; i < desc->extension_count(); i++) {
     const FieldDescriptor* field = desc->extension(i);
-    if (IgnoreField(field)) {
+    if (IgnoreField(options, field)) {
       continue;
     }
     FindRequiresForExtension(options, field, required, forwards);
@@ -2046,7 +2073,7 @@ void Generator::GenerateClassConstructor(const GeneratorOptions& options,
       "messageId",
       !message_id.empty() ? ("'" + message_id + "'")
                           : (IsResponse(desc) ? "''" : "0"),
-      "pivot", GetPivot(desc), "rptfields",
+      "pivot", GetPivot(options, desc), "rptfields",
       RepeatedFieldsArrayName(options, desc), "oneoffields",
       OneofFieldsArrayName(options, desc));
   printer->Print(
@@ -2116,10 +2143,10 @@ void Generator::GenerateClassFieldInfo(const GeneratorOptions& options,
         "$classname$$oneofgrouparray$ = $oneofgroups$;\n"
         "\n",
         "classname", GetMessagePath(options, desc), "oneofgrouparray",
-        kOneofGroupArrayName, "oneofgroups", OneofGroupList(desc));
+        kOneofGroupArrayName, "oneofgroups", OneofGroupList(options, desc));
 
     for (int i = 0; i < desc->oneof_decl_count(); i++) {
-      if (IgnoreOneof(desc->oneof_decl(i))) {
+      if (IgnoreOneof(options, desc->oneof_decl(i))) {
         continue;
       }
       GenerateOneofCaseDefinition(options, printer, desc->oneof_decl(i));
@@ -2150,7 +2177,7 @@ void Generator::GenerateOneofCaseDefinition(
       JSOneofName(oneof), "upcase", ToEnumCase(oneof->name()));
 
   for (int i = 0; i < oneof->field_count(); i++) {
-    if (IgnoreField(oneof->field(i))) {
+    if (IgnoreField(options, oneof->field(i))) {
       continue;
     }
 
@@ -2175,7 +2202,7 @@ void Generator::GenerateOneofCaseDefinition(
       "};\n"
       "\n",
       "class", GetMessagePath(options, oneof->containing_type()), "oneof",
-      JSOneofName(oneof), "oneofindex", JSOneofIndex(oneof));
+      JSOneofName(oneof), "oneofindex", JSOneofIndex(options, oneof));
 }
 
 void Generator::GenerateClassToObject(const GeneratorOptions& options,
@@ -2221,7 +2248,7 @@ void Generator::GenerateClassToObject(const GeneratorOptions& options,
   bool first = true;
   for (int i = 0; i < desc->field_count(); i++) {
     const FieldDescriptor* field = desc->field(i);
-    if (IgnoreField(field)) {
+    if (IgnoreField(options, field)) {
       continue;
     }
 
@@ -2430,7 +2457,7 @@ void Generator::GenerateClassFromObject(const GeneratorOptions& options,
 
   for (int i = 0; i < desc->field_count(); i++) {
     const FieldDescriptor* field = desc->field(i);
-    if (!IgnoreField(field)) {
+    if (!IgnoreField(options, field)) {
       GenerateClassFieldFromObject(options, printer, field);
     }
   }
@@ -2502,7 +2529,7 @@ void Generator::GenerateClassRegistration(const GeneratorOptions& options,
   // Register any extensions defined inside this message type.
   for (int i = 0; i < desc->extension_count(); i++) {
     const FieldDescriptor* extension = desc->extension(i);
-    if (ShouldGenerateExtension(extension)) {
+    if (ShouldGenerateExtension(options, extension)) {
       GenerateExtension(options, printer, extension);
     }
   }
@@ -2512,7 +2539,7 @@ void Generator::GenerateClassFields(const GeneratorOptions& options,
                                     io::Printer* printer,
                                     const Descriptor* desc) const {
   for (int i = 0; i < desc->field_count(); i++) {
-    if (!IgnoreField(desc->field(i))) {
+    if (!IgnoreField(options, desc->field(i))) {
       GenerateClassField(options, printer, desc->field(i));
     }
   }
@@ -3052,7 +3079,7 @@ void Generator::GenerateClassDeserializeBinary(const GeneratorOptions& options,
       "    switch (field) {\n");
 
   for (int i = 0; i < desc->field_count(); i++) {
-    if (!IgnoreField(desc->field(i))) {
+    if (!IgnoreField(options, desc->field(i))) {
       GenerateClassDeserializeBinaryField(options, printer, desc->field(i));
     }
   }
@@ -3193,7 +3220,7 @@ void Generator::GenerateClassSerializeBinary(const GeneratorOptions& options,
       "class", GetMessagePath(options, desc));
 
   for (int i = 0; i < desc->field_count(); i++) {
-    if (!IgnoreField(desc->field(i))) {
+    if (!IgnoreField(options, desc->field(i))) {
       GenerateClassSerializeBinaryField(options, printer, desc->field(i));
     }
   }
@@ -3527,6 +3554,15 @@ bool GeneratorOptions::ParseFromOptions(
         return false;
       }
       annotate_code = true;
+    } else if (option.first == "ignore_field_mode") {
+      if (option.second == "descriptor_extension") {
+        ignore_field_mode = kIgnoreFieldModeDescriptorExtension;
+      } else if (option.second == "none") {
+        ignore_field_mode = kIgnoreFieldModeNone;
+      } else {
+        *error = "Unknown ignore field mode " + option.second + ", expected " +
+                 "one of: descriptor_extension, none.";
+      }
     } else {
       // Assume any other option is an output directory, as long as it is a bare
       // `key` rather than a `key=value` option.
@@ -3688,7 +3724,7 @@ void Generator::GenerateFile(const GeneratorOptions& options,
     // Closure-style imports. Use of this option is discouraged and so we want
     // to avoid adding new support for it.
     if (options.import_style == GeneratorOptions::kImportClosure &&
-        IgnoreField(file->extension(i))) {
+        IgnoreField(options, file->extension(i))) {
       continue;
     }
     provided.insert(GetNamespace(options, file) + "." +
@@ -3782,7 +3818,7 @@ bool Generator::GenerateAll(const std::vector<const FileDescriptor*>& files,
     GenerateFilesInDepOrder(options, &printer, files);
 
     for (auto extension : extensions) {
-      if (ShouldGenerateExtension(extension)) {
+      if (ShouldGenerateExtension(options, extension)) {
         GenerateExtension(options, &printer, extension);
       }
     }
@@ -3922,7 +3958,7 @@ bool Generator::GenerateAll(const std::vector<const FileDescriptor*>& files,
         std::vector<const FieldDescriptor*> fields;
 
         for (int j = 0; j < file->extension_count(); j++) {
-          if (ShouldGenerateExtension(file->extension(j))) {
+          if (ShouldGenerateExtension(options, file->extension(j))) {
             fields.push_back(file->extension(j));
           }
         }
@@ -3933,7 +3969,7 @@ bool Generator::GenerateAll(const std::vector<const FileDescriptor*>& files,
         GenerateRequiresForExtensions(options, &printer, fields, &provided);
 
         for (int j = 0; j < file->extension_count(); j++) {
-          if (ShouldGenerateExtension(file->extension(j))) {
+          if (ShouldGenerateExtension(options, file->extension(j))) {
             GenerateExtension(options, &printer, file->extension(j));
           }
         }

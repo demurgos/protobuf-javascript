@@ -81,7 +81,8 @@ struct GeneratorOptions {
         library(""),
         extension(".js"),
         one_output_file_per_input_file(false),
-        annotate_code(false) {}
+        annotate_code(false),
+        ignore_field_mode(kIgnoreFieldModeDescriptorExtension) {}
 
   bool ParseFromOptions(
       const std::vector<std::pair<std::string, std::string> >& options,
@@ -124,6 +125,26 @@ struct GeneratorOptions {
   // are encoded as base64 proto of GeneratedCodeInfo message (see
   // descriptor.proto).
   bool annotate_code;
+  // Mode controlling how ignored fields are selected.
+  //
+  // An ignored field is treated as if missing from the input when
+  // deserializing, and not emitted when serializing. Ignoring fields may reduce
+  // "code clutter" and memory consumption. Note that when a field is ignored,
+  // the conversion becomes lossy as the data in the ignored fields is silently
+  // skipped.
+  //
+  // The default value is `kIgnoreFieldModeDescriptorExtension`, mainly to
+  // preserve compatibility as it corresponds to the historical behavior of
+  // the generator.
+  enum IgnoreFieldMode {
+    // Ignore extension fields for Protobuf descriptors. These are messages
+    // from the files `net/proto2/proto/descriptor.proto` or
+    // `google/protobuf/descriptor.proto`. For example, this ignores extension
+    // fields for `google.protobuf.MessageOptions`.
+    kIgnoreFieldModeDescriptorExtension,
+    // No field is ignored: all fields are always parsed and emitted.
+    kIgnoreFieldModeNone,
+  } ignore_field_mode;
 };
 
 // CodeGenerator implementation which generates a JavaScript source file and
